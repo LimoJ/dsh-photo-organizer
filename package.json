@@ -1,7 +1,7 @@
 {
   "name": "dsh-photo-organizer",
-  "version": "0.1.0",
-  "description": "按年份/事件/月份/分类整理照片库，带计划、清单与回滚。",
+  "version": "0.2.0",
+  "description": "按年份/事件/月份/分类整理照片库，支持本地磁盘与网盘挂载，带计划、清单与回滚。",
   "private": false,
   "type": "module",
   "license": "GPL-3.0-or-later",
@@ -36,7 +36,10 @@
     "organizer",
     "exif",
     "rclone",
-    "webdav"
+    "webdav",
+    "local-disk",
+    "nas",
+    "fnos"
   ],
   "files": [
     "index.js",

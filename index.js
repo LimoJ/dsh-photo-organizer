@@ -54,6 +54,9 @@ export function apply(ctx, config = {}) {
     name: 'photo_organizer',
     description:
       'Organize a photo library on disk by year, event, month and category. '
+      + 'Works on local disks and on network mounts (rclone/WebDAV, NFS, SMB, sshfs): '
+      + 'the transport is detected from the mount type, so local disks use one atomic rename '
+      + 'while network mounts use a two-step move plus a post-move check for leftover sources. '
       + 'Actions: scan (write a manifest), plan (compute moves without touching files), '
       + 'apply (execute a plan), verify (check content conservation and structure), '
       + 'dedupe (isolate byte-identical duplicates), lint (structure only). '
@@ -71,6 +74,12 @@ export function apply(ctx, config = {}) {
           description: 'Which phase to run.',
         },
         root: { type: 'string', description: 'Photo library root directory.' },
+        transport: {
+          type: 'string',
+          enum: ['auto', 'local', 'network'],
+          description: 'How files are moved: auto (default) reads the mount type; '
+            + 'local uses one atomic rename; network uses the two-step move for rclone/WebDAV.',
+        },
         plan: { type: 'string', description: 'Plan file for apply/rollback (default photo-plan.tsv).' },
         manifest: { type: 'string', description: 'Manifest file (default photo-manifest.tsv).' },
         events: { type: 'string', description: 'Event definitions: one "start<TAB>end<TAB>name" per line.' },
@@ -100,6 +109,7 @@ export function apply(ctx, config = {}) {
         throw new Error(`unknown action ${args.action}; expected one of ${ACTIONS.join(', ')}`)
       }
       const argv = [args.action, args.root]
+      if (args.transport && args.transport !== 'auto') argv.push('--transport', args.transport)
       if (args.manifest) argv.push(args.action === 'scan' ? '--out' : '--manifest', args.manifest)
       if (args.plan) {
         if (args.action === 'plan') argv.push('--out', args.plan)

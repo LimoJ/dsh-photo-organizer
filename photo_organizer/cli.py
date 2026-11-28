@@ -7,6 +7,7 @@ import os
 import sys
 
 from . import apply as ap
+from . import backend as bk
 from . import dedupe as dd
 from . import manifest as mf
 from . import plan as pl
@@ -33,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     if not os.path.isdir(root):
         parser.error(f"照片库目录不存在: {root}")
 
+    transport = bk.detect(root, getattr(args, "transport", None))
     handler = {
         "scan": _cmd_scan,
         "plan": _cmd_plan,
@@ -42,7 +44,16 @@ def main(argv: list[str] | None = None) -> int:
         "lint": _cmd_lint,
         "rollback": _cmd_rollback,
     }[args.command]
-    return handler(args, root)
+    if args.command != "lint":
+        print(f"存储后端: {transport.describe()}")
+    return handler(args, root, transport)
+
+
+def _add_transport(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--transport", choices=bk.OVERRIDE_VALUES, default="auto",
+        help="搬运方式：auto 按挂载类型自动判断（默认），也可强制 local / network",
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -55,6 +66,7 @@ def _build_parser() -> argparse.ArgumentParser:
     scan = sub.add_parser("scan", help="扫描并写出清单")
     scan.add_argument("root")
     scan.add_argument("-o", "--out")
+    _add_transport(scan)
 
     plan = sub.add_parser("plan", help="生成搬迁计划（只读，不动文件）")
     plan.add_argument("root")
@@ -64,6 +76,7 @@ def _build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--trust-mtime", action="store_true",
                       help="允许用文件修改时间兜底（默认关闭：实测多为上传时间）")
     plan.add_argument("--candidates", action="store_true", help="额外输出事件候选簇")
+    _add_transport(plan)
 
     ap_cmd = sub.add_parser("apply", help="执行搬迁")
     ap_cmd.add_argument("root")
@@ -71,6 +84,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ap_cmd.add_argument("--dry-run", action="store_true")
     ap_cmd.add_argument("--batch", type=int, help="只处理前 N 条")
     ap_cmd.add_argument("--map", help="写出正反映射的位置（默认 _归档清单/apply.map）")
+    _add_transport(ap_cmd)
 
     verify = sub.add_parser("verify", help="核对内容守恒与结构合规")
     verify.add_argument("root")
@@ -80,6 +94,7 @@ def _build_parser() -> argparse.ArgumentParser:
     dedupe.add_argument("root")
     dedupe.add_argument("-m", "--manifest")
     dedupe.add_argument("--apply", action="store_true")
+    _add_transport(dedupe)
 
     lint = sub.add_parser("lint", help="只检查目录结构")
     lint.add_argument("root")
@@ -87,10 +102,11 @@ def _build_parser() -> argparse.ArgumentParser:
     rollback = sub.add_parser("rollback", help="按映射回滚")
     rollback.add_argument("root")
     rollback.add_argument("--map", required=True)
+    _add_transport(rollback)
     return parser
 
 
-def _cmd_scan(args, root: str) -> int:
+def _cmd_scan(args, root: str, transport: bk.Transport) -> int:
     out = args.out or _default(root, MANIFEST_NAME)
     entries = mf.scan(root)
     mf.write(entries, out)
@@ -98,11 +114,11 @@ def _cmd_scan(args, root: str) -> int:
     return 0
 
 
-def _cmd_plan(args, root: str) -> int:
+def _cmd_plan(args, root: str, transport: bk.Transport) -> int:
     manifest_path = args.manifest or _default(root, MANIFEST_NAME)
     entries = mf.read(manifest_path) if os.path.exists(manifest_path) else mf.scan(root)
     events = rules.load_events(args.events) if args.events else []
-    rows = pl.build(root, entries, events, trust_mtime=args.trust_mtime)
+    rows = pl.build(root, entries, events, trust_mtime=args.trust_mtime, transport=transport)
     out = args.out or _default(root, PLAN_NAME)
     pl.write(rows, out)
 
@@ -118,23 +134,26 @@ def _cmd_plan(args, root: str) -> int:
     return 0
 
 
-def _cmd_apply(args, root: str) -> int:
+def _cmd_apply(args, root: str, transport: bk.Transport) -> int:
     plan_path = args.plan or _default(root, PLAN_NAME)
+    if not os.path.exists(plan_path):
+        print(f"找不到计划 {plan_path}，先运行 plan 生成并审阅", file=sys.stderr)
+        return 2
     rows = pl.read(plan_path)
     map_path = args.map or _default(root, MAP_NAME)
     result = ap.apply(root, rows, dry_run=args.dry_run,
-                      batch=args.batch, log_path=map_path)
+                      batch=args.batch, log_path=map_path, transport=transport)
     prefix = "[试运行] " if args.dry_run else ""
     print(f"{prefix}搬迁 {result.moved} | 清理源副本 {result.cleaned} | "
-          f"跳过 {result.skipped} | 冲突 {result.conflict}")
+          f"跳过 {result.skipped} | 冲突 {result.conflict} | 失败 {result.failed}")
     for line in result.details[:20]:
         print("  " + line)
     if not args.dry_run:
         print(f"映射已写出 -> {map_path} / {map_path}.rev")
-    return 0 if result.conflict == 0 else 1
+    return 0 if result.conflict == 0 and result.failed == 0 else 1
 
 
-def _cmd_verify(args, root: str) -> int:
+def _cmd_verify(args, root: str, transport: bk.Transport) -> int:
     manifest_path = args.manifest or _default(root, MANIFEST_NAME)
     if not os.path.exists(manifest_path):
         print(f"找不到清单 {manifest_path}，先用 scan 生成", file=sys.stderr)
@@ -145,7 +164,7 @@ def _cmd_verify(args, root: str) -> int:
     return 0 if report.ok else 1
 
 
-def _cmd_dedupe(args, root: str) -> int:
+def _cmd_dedupe(args, root: str, transport: bk.Transport) -> int:
     manifest_path = args.manifest or _default(root, MANIFEST_NAME)
     entries = mf.read(manifest_path) if os.path.exists(manifest_path) else mf.scan(root)
     duplicates = dd.find(root, entries)
@@ -154,14 +173,14 @@ def _cmd_dedupe(args, root: str) -> int:
     for item in duplicates[:15]:
         print(f"  移走 {item.drop}    (保留 {item.keep})")
     if args.apply:
-        moved = dd.apply(root, duplicates)
+        moved = dd.apply(root, duplicates, transport=transport)
         print(f"已隔离 {moved} 个到 _待整理/{rules.DUP_DIR}/")
     else:
         print("（未执行；加 --apply 隔离到 _待整理/重复待删/）")
     return 0
 
 
-def _cmd_lint(args, root: str) -> int:
+def _cmd_lint(args, root: str, transport: bk.Transport | None = None) -> int:
     issues = rules.inspect_structure(root)
     print(f"结构问题 {len(issues)} 处")
     for issue in issues[:40]:
@@ -169,8 +188,12 @@ def _cmd_lint(args, root: str) -> int:
     return 0 if not issues else 1
 
 
-def _cmd_rollback(args, root: str) -> int:
-    restored = ap.rollback(root, args.map + ".rev" if not args.map.endswith(".rev") else args.map)
+def _cmd_rollback(args, root: str, transport: bk.Transport) -> int:
+    rev_path = args.map if args.map.endswith(".rev") else args.map + ".rev"
+    if not os.path.exists(rev_path):
+        print(f"找不到反向映射 {rev_path}（apply 时用 --map 指定的位置）", file=sys.stderr)
+        return 2
+    restored = ap.rollback(root, rev_path, transport=transport)
     print(f"已回滚 {restored} 个文件")
     return 0
 

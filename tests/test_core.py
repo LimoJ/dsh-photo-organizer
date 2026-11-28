@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from photo_organizer import apply as ap
+from photo_organizer import backend as bk
 from photo_organizer import dedupe as dd
 from photo_organizer import manifest as mf
 from photo_organizer import plan as pl
@@ -196,6 +197,131 @@ class DedupeTest(unittest.TestCase):
             drops = {item.drop for item in duplicates}
             self.assertEqual(len(duplicates), 1)
             self.assertNotIn("2020/2020-06/01_风景/a.jpg", drops)
+
+
+
+class BackendClassifyTest(unittest.TestCase):
+    """挂载类型 → 搬运方式。判错的代价不对称：把网络盘当成原子的会留下重复文件。"""
+
+    def test_network_fstypes(self):
+        for fstype in ("fuse.rclone", "fuse.sshfs", "nfs", "nfs4", "cifs", "smb3", "davfs2", "9p"):
+            self.assertEqual(bk.classify(fstype), bk.NETWORK, fstype)
+
+    def test_local_fstypes(self):
+        for fstype in ("ext4", "xfs", "btrfs", "zfs", "vfat", "exfat", "fuseblk", "overlay", "apfs"):
+            self.assertEqual(bk.classify(fstype), bk.LOCAL, fstype)
+
+    def test_unknown_is_network(self):
+        for fstype in ("", "fuse", "fuse.weirdthing", "somefuturefs"):
+            self.assertEqual(bk.classify(fstype), bk.NETWORK, fstype)
+
+    def test_probe_batch_favours_local(self):
+        local = bk.Transport(bk.LOCAL, "ext4", "/vol1")
+        network = bk.Transport(bk.NETWORK, "fuse.rclone", "/vol02/x")
+        self.assertGreater(local.probe_batch()[0], network.probe_batch()[0])
+        self.assertFalse(local.staged)
+        self.assertTrue(network.staged)
+
+
+class MountInfoTest(unittest.TestCase):
+    def test_parse_and_unescape(self):
+        text = (
+            "36 35 98:0 / / rw,noatime - ext4 /dev/root rw\n"
+            "77 36 0:50 / /vol02/1000-1-1d918ad2 rw,nosuid - fuse.rclone /dev/fuse rw\n"
+            "88 36 0:51 / /vol00/GLOWAY\\040DISK rw,relatime - fuseblk /dev/sdd2 rw\n"
+        )
+        mounts = bk.read_mounts(text)
+        self.assertEqual(mounts[0], ("/", "ext4", "/dev/root"))
+        self.assertEqual(mounts[1][1], "fuse.rclone")
+        self.assertEqual(mounts[2][0], "/vol00/GLOWAY DISK")
+        self.assertEqual(bk.classify(mounts[2][1]), bk.LOCAL)
+
+    def test_longest_mountpoint_wins(self):
+        with tempfile.TemporaryDirectory() as root:
+            mounts = [
+                ("/", "ext4", "/dev/root"),
+                (root, "fuse.rclone", "/dev/fuse"),
+                (os.path.dirname(root), "ext4", "/dev/sdb1"),
+            ]
+            bus = bk.detect(root, mounts=mounts)
+            self.assertEqual(bus.name, bk.NETWORK)
+            self.assertEqual(bus.fstype, "fuse.rclone")
+
+    def test_override_beats_detection(self):
+        bus = bk.detect("/vol02/1000-1-1d918ad2", "local")
+        self.assertEqual(bus.name, bk.LOCAL)
+        self.assertFalse(bus.staged)
+
+
+class LocalApplyTest(unittest.TestCase):
+    """本地盘：一步原子改名，不留 stage_* 中间文件。"""
+
+    def _library(self, root):
+        for rel in ("photos/IMG_20190101_101010.jpg", "photos/IMG_20190202_202020.jpg"):
+            full = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "wb") as handle:
+                handle.write(b"jpeg" * 100)
+
+    def _rows(self):
+        return [
+            pl.PlanRow("photos/IMG_20190101_101010.jpg", "2019/2019-01/01_风景/a.jpg",
+                       "2019-01-01", "filename", "move", "01_风景"),
+            pl.PlanRow("photos/IMG_20190202_202020.jpg", "2019/2019-02/01_风景/b.jpg",
+                       "2019-02-02", "filename", "move", "01_风景"),
+        ]
+
+    def test_single_step_move(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._library(root)
+            before = mf.scan(root)
+            plan = os.path.join(tempfile.mkdtemp(), "plan.tsv")   # 别放进库里污染统计
+            result = ap.apply(root, self._rows(), log_path=plan, transport="local")
+
+            self.assertEqual(result.moved, 2)
+            self.assertEqual(result.conflict, 0)
+            self.assertEqual(result.failed, 0)
+            self.assertTrue(os.path.exists(os.path.join(root, "2019/2019-01/01_风景/a.jpg")))
+            self.assertFalse(os.path.exists(os.path.join(root, "photos/IMG_20190101_101010.jpg")))
+
+            leftovers = [name for _dirpath, _dirs, names in os.walk(root)
+                         for name in names if name.startswith("stage_")]
+            self.assertEqual(leftovers, [], "本地盘不该产生两步移动的中间文件")
+
+            after = mf.scan(root)
+            self.assertEqual(len(after), len(before))
+            self.assertEqual(sum(e.size for e in after), sum(e.size for e in before))
+
+    def test_network_transport_still_works_locally(self):
+        """强制 network 时两步移动在本地文件系统上也要能跑通（回归保护）。"""
+        with tempfile.TemporaryDirectory() as root:
+            self._library(root)
+            result = ap.apply(root, self._rows(), transport="network")
+            self.assertEqual(result.moved, 2)
+            self.assertEqual(result.conflict, 0)
+
+    def test_collision_keeps_both(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._library(root)
+            existing = os.path.join(root, "2019/2019-01/01_风景/a.jpg")
+            os.makedirs(os.path.dirname(existing), exist_ok=True)
+            with open(existing, "wb") as handle:
+                handle.write(b"older")
+
+            result = ap.apply(root, self._rows()[:1], transport="local")
+            self.assertEqual(result.moved, 1)
+            self.assertTrue(os.path.exists(existing))
+            self.assertTrue(os.path.exists(os.path.join(root, "2019/2019-01/01_风景/a_dup2.jpg")))
+
+    def test_rollback_restores_original_paths(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._library(root)
+            plan = os.path.join(root, "apply.map")
+            ap.apply(root, self._rows(), log_path=plan, transport="local")
+
+            restored = ap.rollback(root, plan + ".rev", transport="local")
+            self.assertEqual(restored, 2)
+            self.assertTrue(os.path.exists(os.path.join(root, "photos/IMG_20190101_101010.jpg")))
 
 
 if __name__ == "__main__":

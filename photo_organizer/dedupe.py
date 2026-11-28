@@ -14,6 +14,7 @@ import os
 from collections import defaultdict
 from dataclasses import dataclass
 
+from . import backend as bk
 from . import manifest as mf
 from . import rules
 
@@ -73,7 +74,10 @@ def _rank(path: str) -> tuple:
             len(path), path)
 
 
-def apply(root: str, duplicates: list[Duplicate], *, dry_run: bool = False) -> int:
+def apply(root: str, duplicates: list[Duplicate], *, dry_run: bool = False,
+          transport: "bk.Transport | str | None" = None) -> int:
+    from . import apply as ap          # 放在函数里：apply 依赖 plan，避免导入期成环
+
     stage = os.path.join(root, "_待整理", rules.DUP_DIR)
     if not dry_run:
         os.makedirs(stage, exist_ok=True)
@@ -93,9 +97,6 @@ def apply(root: str, duplicates: list[Duplicate], *, dry_run: bool = False) -> i
         if dry_run:
             moved += 1
             continue
-        try:
-            os.replace(os.path.join(root, item.drop), target)
+        if ap.move_file(root, item.drop, os.path.relpath(target, root), transport):
             moved += 1
-        except OSError:
-            continue
     return moved

@@ -1,28 +1,32 @@
 """执行搬迁。
 
-这里的每个细节都是踩坑换来的，改动前请先读注释：
+搬运分两条路，由 :mod:`photo_organizer.backend` 按文件系统自动选：
 
-**两步移动**：在 fnOS 的 rclone/WebDAV 网关（百度网盘挂载）上，从 ``其他/`` 这类目录
-直接 MOVE 到 ``2019/2019-09/10_其他待分类/`` 会返回 ``Input/output error``，即使路径
-存在、权限正常。先移到目标月份根目录、再进分类子目录就成功。
+**本地磁盘**——``os.replace`` 就是原子改名，一步到位；只有跨挂载点时才退化成
+复制 + 删除。不需要临时名、不需要事后核对残留。
 
-**临时名不能以点开头**：``.stage_xxx.tmp`` 会被百度网盘直接拒绝（``Input/output error``），
-换成 ``stage_xxx`` 就正常。
+**网络挂载**（以下四条都是踩坑换来的，改动前请先读）：
 
-**移动后必须校验源是否消失**：``mv`` 在这些挂载上会「目标已生成、源仍在」却返回成功，
-一次 10 个文件的试点里出现了 4 个。不校验就会在云端留下成倍的重复文件。
-
-**不要逐文件 stat**：每多一次 stat 都会让 rclone 的目录缓存失效并重新列目录，上千个文件
-的目录上单次操作会从 1 秒退化到 13 秒。校验放到事后一次性做（见 verify）。
+* **两步移动**：在 fnOS 的 rclone/WebDAV 网关（百度网盘挂载）上，从 ``其他/`` 这类目录
+  直接 MOVE 到 ``2019/2019-09/10_其他待分类/`` 会返回 ``Input/output error``，即使路径
+  存在、权限正常。先移到目标月份根目录、再进分类子目录就成功。
+* **临时名不能以点开头**：``.stage_xxx.tmp`` 会被百度网盘直接拒绝（``Input/output error``），
+  换成 ``stage_xxx`` 就正常。
+* **移动后必须校验源是否消失**：``mv`` 在这些挂载上会「目标已生成、源仍在」却返回成功，
+  一次 10 个文件的试点里出现了 4 个。不校验就会在云端留下成倍的重复文件。
+* **不要逐文件 stat**：每多一次 stat 都会让 rclone 的目录缓存失效并重新列目录，上千个文件
+  的目录上单次操作会从 1 秒退化到 13 秒。校验放到事后一次性做（见 verify）。
 """
 
 from __future__ import annotations
 
+import errno
 import os
 import random
 import shutil
 from dataclasses import dataclass
 
+from . import backend as bk
 from .plan import PlanRow
 
 STAGE_SUFFIX = "stage"
@@ -43,7 +47,9 @@ class Result:
 
 
 def apply(root: str, rows: list[PlanRow], *, dry_run: bool = False,
-          batch: int | None = None, log_path: str | None = None) -> Result:
+          batch: int | None = None, log_path: str | None = None,
+          transport: bk.Transport | str | None = None) -> Result:
+    bus = _transport(root, transport)
     result = Result()
     todo = [row for row in rows if row.action == "move"]
     if batch is not None:
@@ -65,22 +71,64 @@ def apply(root: str, rows: list[PlanRow], *, dry_run: bool = False,
             continue
 
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        _move_two_step(root, source, target)
-        forward.append((row.source, os.path.relpath(target, root)))
+        try:
+            _move_into_place(root, source, target, bus)
+        except OSError as exc:
+            result.failed += 1
+            result.details.append(f"FAILED {row.source} -> {row.target}: {exc}")
+            continue
 
         if os.path.exists(source):
-            kept = _settle_leftover(source, target)
-            if kept:
+            if bus.staged and _settle_leftover(source, target):
                 result.cleaned += 1
+                forward.append((row.source, os.path.relpath(target, root)))
             else:
                 result.conflict += 1
                 result.details.append(f"CONFLICT {row.source} -> {row.target}")
         else:
             result.moved += 1
+            forward.append((row.source, os.path.relpath(target, root)))
 
     if log_path and not dry_run:
         _write_maps(log_path, forward)
     return result
+
+
+def _transport(root: str, transport: bk.Transport | str | None) -> bk.Transport:
+    if isinstance(transport, bk.Transport):
+        return transport
+    return bk.detect(root, transport)
+
+
+def move_file(root: str, source: str, target: str,
+              transport: bk.Transport | str | None = None) -> bool:
+    """把库内 ``source`` 挪到 ``target``（都是相对路径）。返回源是否已消失。"""
+    bus = _transport(root, transport)
+    full_source = os.path.join(root, source)
+    full_target = os.path.join(root, target)
+    os.makedirs(os.path.dirname(full_target), exist_ok=True)
+    _move_into_place(root, full_source, full_target, bus)
+    return not os.path.exists(full_source)
+
+
+def _move_into_place(root: str, source: str, target: str, transport: bk.Transport) -> None:
+    """按后端选搬运方式：本地一步改名，网络两步走。"""
+    if transport.staged:
+        _move_two_step(root, source, target)
+    else:
+        _move_local(source, target)
+
+
+def _move_local(source: str, target: str) -> None:
+    """本地盘：原子改名；跨挂载点（EXDEV）才退化成复制 + 删除。"""
+    try:
+        os.replace(source, target)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    if not _mv(source, target):
+        raise OSError(f"无法移动 {source} -> {target}")
 
 
 def _move_two_step(root: str, source: str, target: str) -> None:
@@ -162,8 +210,10 @@ def _write_maps(path: str, pairs: list[tuple[str, str]]) -> None:
             handle.write(f"{target}\t{source}\n")
 
 
-def rollback(root: str, rev_path: str) -> int:
+def rollback(root: str, rev_path: str, *,
+             transport: bk.Transport | str | None = None) -> int:
     """按反向映射搬回去。"""
+    bus = _transport(root, transport)
     restored = 0
     with open(rev_path, encoding="utf-8") as handle:
         for line in handle:
@@ -176,7 +226,7 @@ def rollback(root: str, rev_path: str) -> int:
             if not os.path.exists(source):
                 continue
             os.makedirs(os.path.dirname(target), exist_ok=True)
-            _move_two_step(root, source, target)
+            _move_into_place(root, source, target, bus)
             if not os.path.exists(source):
                 restored += 1
     return restored

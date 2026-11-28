@@ -25,6 +25,20 @@
 | `lint` | 只检查目录结构 |
 | `rollback` | 按映射反向搬回 |
 
+## 两种存储后端
+
+整理规则与后端无关，只有搬运方式不同，由 `photo_organizer/backend.py` 读
+`/proc/self/mountinfo`（最长挂载点匹配）自动选择：
+
+| 后端 | 判定 | 搬运 |
+|---|---|---|
+| 本地磁盘 | ext4/xfs/btrfs/zfs/vfat/exfat/NTFS(`fuseblk`)/overlay… | `os.replace` 一步原子改名；`EXDEV`（跨挂载点）才复制 + 删除 |
+| 网络挂载 | `fuse.rclone`、`fuse.sshfs`、NFS、SMB、davfs、9p、ceph… | 两步移动 + 事后核对源是否消失 |
+
+未知文件系统一律按网络处理：本地盘多走两步只是慢，把网盘当成原子的会留下成倍重复文件。
+强制指定用 `--transport local|network` 或环境变量 `PHOTO_ORGANIZER_TRANSPORT`。
+批量读 EXIF 的分块也跟着后端走（本地 400/块，网络 25/块）。
+
 ## 对网盘挂载的适配
 
 在 rclone / WebDAV 挂载上，普通 `mv` 会失败或静默留下副本。工具内置了：

@@ -56,9 +56,30 @@
 
 `plan` 只算不动，输出一张 `源路径 → 目标路径` 的表；`apply` 才动文件，同时写出正向和反向映射。任何一批都能用 `rollback` 反着搬回去。
 
-## 为什么移动逻辑这么啰嗦
+## 本地磁盘与网络挂载：规则一样，搬运方式不一样
 
-这些细节在普通本地磁盘上都不需要，但在 rclone / WebDAV 网盘挂载（fnOS + 百度网盘）上是必需的：
+整理规则（EXIF 优先、事件不拆月、判断不了就留白、先计划再执行）对本地盘和网盘**完全一致**，
+差别只在文件怎么挪过去：
+
+| 库所在位置 | 搬运方式 | 为什么 |
+|---|---|---|
+| 本地磁盘（ext4 / xfs / btrfs / NTFS…） | **一步原子改名**（`os.replace`），跨挂载点才复制 + 删除 | 本地 `rename` 本身就安全，不需要临时名和事后核对 |
+| 网络挂载（rclone/WebDAV、NFS、SMB、sshfs） | **两步移动 + 事后核对源是否消失** | 见下表，全是真实踩过的坑 |
+
+哪种方式由工具读 `/proc/self/mountinfo` 自动判断（按最长挂载点匹配），运行时会先打印一行：
+
+```
+存储后端: 本地磁盘（btrfs @ /vol1）· 单步原子改名
+存储后端: 网络挂载（fuse.rclone @ /vol02/1000-1-1d918ad2）· 两步移动 + 事后核对
+```
+
+认不出来的文件系统**按网络处理**——本地盘上多走两步只是慢一点，反过来把网盘当成原子的，
+会留下成倍的重复文件。也可以用 `--transport local|network` 强制指定（或环境变量
+`PHOTO_ORGANIZER_TRANSPORT`），比如宿主用了工具不认识的挂载形态。
+
+## 网络挂载上为什么移动逻辑这么啰嗦
+
+这些细节在本地磁盘上都不需要，只在 rclone / WebDAV 网盘挂载（fnOS + 百度网盘）上是必需的：
 
 | 现象 | 后果 | 工具里的对策 |
 |---|---|---|
@@ -67,6 +88,9 @@
 | `mv` 返回成功，但目标已生成、源仍在 | 云端出现成倍重复文件（10 个试点里 4 个） | 移动后**强制校验源是否消失**；仍在则比对字节数后删源 |
 | 逐文件 `stat` 让 rclone 目录缓存失效 | 单次操作从 1 秒退化到 13 秒 | 校验放在事后用清单一次性做 |
 | 同名不同内容（两个同名视频差 5 倍大小） | 误删 | 指纹比对（头 256 KiB + 尾 64 KiB），只隔离不删除 |
+
+批量读 EXIF 的分块大小也跟着后端走：本地盘一块 400 个文件，网络盘一块 25 个（减少往返、
+坏文件也不会拖垮一大批）。
 
 ## 用法
 
@@ -80,7 +104,7 @@
 # 3. 先试运行
 ./bin/photo-organizer apply /path/to/photos -p plan.tsv --dry-run
 
-# 4. 小批量执行，确认网盘行为
+# 4. 小批量执行，先确认这批的行为（网盘上尤其要先试）
 ./bin/photo-organizer apply /path/to/photos -p plan.tsv --batch 10 --map batch10.map
 
 # 5. 全量
@@ -94,6 +118,9 @@
 
 # 回滚
 ./bin/photo-organizer rollback /path/to/photos --map apply.map
+
+# 挂载形态认不出来时，强制指定搬运方式（一般不用）
+./bin/photo-organizer apply /path/to/photos -p plan.tsv --transport network
 ```
 
 也可以用事件文件把已知的旅行、婚礼固定下来（制表符分隔，`-` 表示单日）：
@@ -112,7 +139,7 @@
 Plugins → Add plugin → 选择本目录
 ```
 
-或在支持 `plugin_manager` 的会话里用 `install_bundle` 指向本目录。工具参数：`action`、`root`、`plan`、`manifest`、`events`、`dryRun`、`batch`、`trustMtime`。
+或在支持 `plugin_manager` 的会话里用 `install_bundle` 指向本目录。工具参数：`action`、`root`、`transport`、`plan`、`manifest`、`events`、`dryRun`、`batch`、`trustMtime`。
 
 依赖：Python 3（无第三方包）；`exiftool` 用于读 EXIF，`ffprobe` 用于读视频时间——缺失时对应步骤自动跳过。
 
@@ -122,7 +149,7 @@ Plugins → Add plugin → 选择本目录
 python3 -m unittest discover -s tests
 ```
 
-18 个用例覆盖命名规则、事件优先级、计划生成、移动与回滚、结构检查、重复识别。全部不联网、不需要 EXIF。
+29 个用例覆盖命名规则、事件优先级、计划生成、挂载类型判定、本地/网络两套搬运、回滚、结构检查、重复识别。全部不联网、不需要 EXIF。
 
 ## 已知限制
 

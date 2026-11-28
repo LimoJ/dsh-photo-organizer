@@ -1,9 +1,10 @@
 """元数据探测：EXIF（图片）与 creation_time（视频）。
 
-批处理、分块、带超时。这三个细节都是踩过坑的：
+**批处理、分块、带超时。** 后两个参数由存储后端决定（本地盘一块 400 个、网络盘 25 个，
+见 :mod:`photo_organizer.backend`），因为网络挂载上单次往返更贵、坏文件更容易卡住。
 
 * 逐文件调 ``exiftool`` 比批量慢一个数量级（进程启动开销）。
-* 单个坏文件能把整批卡死；按 25 个一块、每块带硬超时，坏块只损失一块。
+* 单个坏文件能把整批卡死；带硬超时的分块让坏块只损失一块。
 * ``-T`` 与 ``-p`` 同时用会把制表符输出成字面量 ``\\t``，且 ``-SourceFile`` 在
   ``-T`` 模式下输出 ``-``。用标签列 + ``-Directory -FileName`` 才拿得到路径。
 """
@@ -14,13 +15,13 @@ import json
 import os
 import subprocess
 
+from . import backend as bk
 from .rules import date_from_name, normalise_exif
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".bmp", ".gif", ".tif", ".tiff", ".webp"}
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".wmv", ".flv"}
 
-_CHUNK = 25
-_CHUNK_TIMEOUT = 240
+_DEFAULT_BATCH = (25, 240)      # 网络盘的保守默认，仅用于函数签名默认值
 
 
 def have(cmd: str) -> bool:
@@ -28,23 +29,34 @@ def have(cmd: str) -> bool:
     return which(cmd) is not None
 
 
-def probe_dates(root: str, relpaths: list[str]) -> dict[str, str]:
+def probe_dates(root: str, relpaths: list[str],
+                transport: bk.Transport | str | None = None) -> dict[str, str]:
     """返回 ``{相对路径: YYYY-MM-DD}``。探测不到的路径不出现在结果里。"""
     images = [p for p in relpaths if os.path.splitext(p)[1].lower() in IMAGE_EXT]
     videos = [p for p in relpaths if os.path.splitext(p)[1].lower() in VIDEO_EXT]
 
+    chunk, timeout = _batch(root, transport)
     result: dict[str, str] = {}
     if images and have("exiftool"):
-        result.update(_probe_images(root, images))
+        result.update(_probe_images(root, images, chunk, timeout))
     if videos:
         result.update(_probe_videos(root, videos))
     return result
 
 
-def _probe_images(root: str, relpaths: list[str]) -> dict[str, str]:
+def _batch(root: str, transport: bk.Transport | str | None) -> tuple[int, int]:
+    if isinstance(transport, bk.Transport):
+        bus = transport
+    else:
+        bus = bk.detect(root, transport)
+    return bus.probe_batch()
+
+
+def _probe_images(root: str, relpaths: list[str], chunk_size: int = _DEFAULT_BATCH[0],
+                  timeout: int = _DEFAULT_BATCH[1]) -> dict[str, str]:
     found: dict[str, str] = {}
-    for start in range(0, len(relpaths), _CHUNK):
-        chunk = relpaths[start:start + _CHUNK]
+    for start in range(0, len(relpaths), chunk_size):
+        chunk = relpaths[start:start + chunk_size]
         argv = [
             "exiftool", "-q", "-m", "-T", "-charset", "filename=utf8",
             "-d", "%Y-%m-%d",
@@ -53,7 +65,7 @@ def _probe_images(root: str, relpaths: list[str]) -> dict[str, str]:
         try:
             proc = subprocess.run(argv + ["-@", "-"], cwd=root, input="\n".join(chunk),
                                   capture_output=True, text=True,
-                                  errors="surrogateescape", timeout=_CHUNK_TIMEOUT)
+                                  errors="surrogateescape", timeout=timeout)
         except subprocess.TimeoutExpired:
             continue
         for line in proc.stdout.splitlines():

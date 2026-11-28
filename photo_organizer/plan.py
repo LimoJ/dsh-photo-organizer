@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from . import backend as bk
 from . import manifest as mf
 from . import probe as pb
 from . import rules
@@ -31,10 +32,11 @@ class PlanRow:
 
 
 def build(root: str, entries: list[mf.Entry], events: list[rules.Event] | None = None, *,
-          trust_mtime: bool = False) -> list[PlanRow]:
+          trust_mtime: bool = False,
+          transport: "bk.Transport | str | None" = None) -> list[PlanRow]:
     events = events or []
     pending = [e.path for e in entries if _needs_probe(e.path)]
-    probed = pb.probe_dates(root, pending)
+    probed = pb.probe_dates(root, pending, transport)
 
     rows: list[PlanRow] = []
     for entry in entries:
