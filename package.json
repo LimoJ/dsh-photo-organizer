@@ -1,6 +1,6 @@
 {
   "name": "dsh-photo-organizer",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "按年份/事件/月份/分类整理照片库，支持本地磁盘与网盘挂载，带计划、清单与回滚。",
   "private": false,
   "type": "module",
