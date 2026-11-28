@@ -119,6 +119,9 @@ def _cmd_scan(args, root: str, transport: bk.Transport) -> int:
 def _cmd_plan(args, root: str, transport: bk.Transport) -> int:
     manifest_path = args.manifest or _default(root, MANIFEST_NAME)
     entries = mf.read(manifest_path) if os.path.exists(manifest_path) else mf.scan(root)
+    if entries and _stale(root, entries):
+        print(f"清单 {manifest_path} 与磁盘不符（多半是 apply 之前的旧快照），重新扫描")
+        entries = mf.scan(root)
     events = rules.load_events(args.events) if args.events else []
     rows = pl.build(root, entries, events, trust_mtime=args.trust_mtime, transport=transport)
     out = args.out or _default(root, PLAN_NAME)
@@ -136,6 +139,17 @@ def _cmd_plan(args, root: str, transport: bk.Transport) -> int:
     return 0
 
 
+def _stale(root: str, entries: list[mf.Entry], sample: int = 40) -> bool:
+    """抽样确认清单还对应磁盘现状。
+
+    ``_归档清单/photo-manifest.tsv`` 同时充当 verify 的「搬迁前快照」，apply 之后它必然
+    与磁盘不符。plan 若照它算，会生成一堆源路径已经不存在的搬迁项——所以先抽样验证。
+    """
+    picks = entries[:: max(1, len(entries) // sample)][:sample]
+    missing = sum(1 for entry in picks if not os.path.lexists(os.path.join(root, entry.path)))
+    return missing * 2 > len(picks)
+
+
 def _cmd_apply(args, root: str, transport: bk.Transport) -> int:
     plan_path = args.plan or _default(root, PLAN_NAME)
     if not os.path.exists(plan_path):
@@ -149,6 +163,8 @@ def _cmd_apply(args, root: str, transport: bk.Transport) -> int:
     prefix = "[试运行] " if args.dry_run else ""
     print(f"{prefix}搬迁 {result.moved} | 清理源副本 {result.cleaned} | "
           f"跳过 {result.skipped} | 冲突 {result.conflict} | 失败 {result.failed}")
+    if result.reviewed:
+        print(f"其中无日期、按约定归档到 {rules.DATING_DIR}/ 的 {result.reviewed} 个")
     if result.pruned:
         print(f"删除被搬空的目录 {result.pruned} 个")
     for line in result.details[:20]:

@@ -42,6 +42,7 @@ class Result:
     conflict: int = 0
     failed: int = 0
     pruned: int = 0
+    reviewed: int = 0
     details: list[str] = None
 
     def __post_init__(self) -> None:
@@ -54,7 +55,10 @@ def apply(root: str, rows: list[PlanRow], *, dry_run: bool = False,
           prune_empty: bool = False) -> Result:
     bus = _transport(root, transport)
     result = Result()
-    todo = [row for row in rows if row.action == "move"]
+    # review = 「算不出日期，但目标就是 无日期/ 那个出口」。这类也要搬：留在库根目录
+    # 既不便于人工处理，也会让结构检查一直报「散落文件」。日期仍然不猜，只是归档到
+    # 约定的待办目录。
+    todo = [row for row in rows if row.action in ("move", "review") and row.target != row.source]
     if batch is not None:
         todo = todo[:batch]
 
@@ -90,6 +94,8 @@ def apply(root: str, rows: list[PlanRow], *, dry_run: bool = False,
                 result.details.append(f"CONFLICT {row.source} -> {row.target}")
         else:
             result.moved += 1
+            if row.action == "review":
+                result.reviewed += 1
             forward.append((row.source, os.path.relpath(target, root)))
 
     if prune_empty and not dry_run:
@@ -232,12 +238,30 @@ def _avoid_collision(target: str) -> str:
 
 
 def _write_maps(path: str, pairs: list[tuple[str, str]]) -> None:
+    """累积写入映射：分批 apply 之后，一次 rollback 能撤掉全部批次。
+
+    早先这里是覆盖写——先 --batch 20 试跑、再跑全量，试跑那 20 条的映射就没了，
+    回滚只能撤回最后一批。改成读出现有映射再追加，`.rev` 按全量重新倒序生成。
+    """
+    merged = _read_pairs(path) + pairs
     with open(path, "w", encoding="utf-8") as handle:
-        for source, target in pairs:
+        for source, target in merged:
             handle.write(f"{source}\t{target}\n")
     with open(f"{path}.rev", "w", encoding="utf-8") as handle:
-        for source, target in reversed(pairs):
+        for source, target in reversed(merged):
             handle.write(f"{target}\t{source}\n")
+
+
+def _read_pairs(path: str) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    if not os.path.exists(path):
+        return pairs
+    with open(path, encoding="utf-8", errors="surrogateescape") as handle:
+        for line in handle:
+            fields = line.rstrip("\n").split("\t")
+            if len(fields) >= 2 and fields[0] and fields[1]:
+                pairs.append((fields[0], fields[1]))
+    return pairs
 
 
 def rollback(root: str, rev_path: str, *,

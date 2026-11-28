@@ -388,6 +388,30 @@ class LocalApplyTest(unittest.TestCase):
             self.assertTrue(os.path.exists(existing))
             self.assertTrue(os.path.exists(os.path.join(root, "2019/2019-01/01_风景/a_dup2.jpg")))
 
+    def test_review_rows_land_in_the_undated_bucket(self):
+        """算不出日期的文件要归档到 无日期/，不能原地留在库根目录。"""
+        with tempfile.TemporaryDirectory() as root:
+            self._library(root)
+            rows = [pl.PlanRow("photos/IMG_20190101_101010.jpg", "无日期/IMG_20190101_101010.jpg",
+                               "", "none", "review", "10_其他待分类")]
+            result = ap.apply(root, rows, transport="local")
+            self.assertEqual(result.moved, 1)
+            self.assertEqual(result.reviewed, 1)
+            self.assertTrue(os.path.exists(os.path.join(root, "无日期/IMG_20190101_101010.jpg")))
+
+    def test_maps_accumulate_across_batches(self):
+        """分批 apply 后要能一次回滚全部批次，映射不能被后一批覆盖。"""
+        with tempfile.TemporaryDirectory() as root:
+            self._library(root)
+            plan = os.path.join(tempfile.mkdtemp(), "batch.map")
+            ap.apply(root, self._rows()[:1], log_path=plan, transport="local")
+            ap.apply(root, self._rows()[1:], log_path=plan, transport="local")
+            self.assertEqual(len(ap._read_pairs(plan)), 2)
+            restored = ap.rollback(root, plan + ".rev", transport="local")
+            self.assertEqual(restored, 2)
+            self.assertTrue(os.path.exists(os.path.join(root, "photos/IMG_20190101_101010.jpg")))
+            self.assertTrue(os.path.exists(os.path.join(root, "photos/IMG_20190202_202020.jpg")))
+
     def test_rollback_restores_original_paths(self):
         with tempfile.TemporaryDirectory() as root:
             self._library(root)
