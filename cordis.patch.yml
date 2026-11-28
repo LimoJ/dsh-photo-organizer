@@ -1,6 +1,6 @@
 # 注册 photo_organizer 工具。Python 解释器可改，CLI 位于本包根目录。
 - insert:
     - id: photo-organizer
-      name: '@local/photo-organizer'
+      name: 'dsh-photo-organizer'
       config:
         python: python3

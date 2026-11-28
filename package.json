@@ -1,5 +1,5 @@
 {
-  "name": "@local/photo-organizer",
+  "name": "dsh-photo-organizer",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -24,5 +24,23 @@
     "icon.svg",
     "README.md",
     "LICENSE"
-  ]
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LimoJ/dsh-photo-organizer.git"
+  },
+  "homepage": "https://github.com/LimoJ/dsh-photo-organizer#readme",
+  "bugs": {
+    "url": "https://github.com/LimoJ/dsh-photo-organizer/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "photo",
+    "organizer",
+    "exif",
+    "rclone",
+    "webdav"
+  ],
+  "license": "MIT"
 }
