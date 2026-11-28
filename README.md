@@ -133,4 +133,4 @@ python3 -m unittest discover -s tests
 
 ## 许可
 
-MIT
+GPL-3.0-or-later，与仓库根目录的 `LICENSE` 一致。
