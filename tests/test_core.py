@@ -155,9 +155,11 @@ class ApplyTest(unittest.TestCase):
 class VerifyTest(unittest.TestCase):
     def test_structure_issues(self):
         with tempfile.TemporaryDirectory() as root:
-            os.makedirs(os.path.join(root, "人物"))
-            os.makedirs(os.path.join(root, "2019", "2019-05(1)"))
-            os.makedirs(os.path.join(root, "2019", "2019-05_哈尔滨日常"))
+            for rel in ("人物/a.jpg", "2019/2019-05(1)/b.jpg",
+                        "2019/2019-05_哈尔滨日常/c.jpg"):
+                full = os.path.join(root, rel)
+                os.makedirs(os.path.dirname(full), exist_ok=True)
+                open(full, "wb").close()
             open(os.path.join(root, "loose.jpg"), "wb").close()
 
             kinds = {issue.kind for issue in rules.inspect_structure(root)}
@@ -165,6 +167,14 @@ class VerifyTest(unittest.TestCase):
             self.assertIn("重复批次目录", kinds)
             self.assertIn("月份+主题目录", kinds)
             self.assertIn("散落文件", kinds)
+
+    def test_empty_dirs_are_not_issues(self):
+        """搬空的旧目录不承载内容，不该让整理完的库永远"结构不合规"。"""
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "人物"))
+            os.makedirs(os.path.join(root, "2019", "2019-05(1)"))
+            os.makedirs(os.path.join(root, "2020", "2020-03", "01_风景"))
+            self.assertEqual(rules.inspect_structure(root), [])
 
     def test_loss_detection(self):
         with tempfile.TemporaryDirectory() as root:

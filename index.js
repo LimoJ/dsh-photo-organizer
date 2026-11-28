@@ -84,6 +84,7 @@ export function apply(ctx, config = {}) {
         manifest: { type: 'string', description: 'Manifest file (default photo-manifest.tsv).' },
         events: { type: 'string', description: 'Event definitions: one "start<TAB>end<TAB>name" per line.' },
         dryRun: { type: 'boolean', description: 'For apply: report only, change nothing.' },
+        pruneEmpty: { type: 'boolean', description: 'For apply: remove directories the moves emptied (old 人物/ and 其他/ scaffolding).' },
         batch: { type: 'integer', description: 'For apply: process at most N moves.' },
         trustMtime: { type: 'boolean', description: 'Allow file modification time as a last-resort date source.' },
       },
@@ -118,6 +119,7 @@ export function apply(ctx, config = {}) {
       if (args.events) argv.push('--events', args.events)
       if (args.dryRun && args.action === 'apply') argv.push('--dry-run')
       if (typeof args.batch === 'number' && args.action === 'apply') argv.push('--batch', String(args.batch))
+      if (args.pruneEmpty && args.action === 'apply' && !args.dryRun) argv.push('--prune-empty')
       if (args.trustMtime && args.action === 'plan') argv.push('--trust-mtime')
       if (args.action === 'dedupe' && !args.dryRun) argv.push('--apply')
       return runCli(python, argv, exec.signal)

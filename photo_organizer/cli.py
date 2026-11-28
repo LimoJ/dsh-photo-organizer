@@ -84,6 +84,8 @@ def _build_parser() -> argparse.ArgumentParser:
     ap_cmd.add_argument("--dry-run", action="store_true")
     ap_cmd.add_argument("--batch", type=int, help="只处理前 N 条")
     ap_cmd.add_argument("--map", help="写出正反映射的位置（默认 _归档清单/apply.map）")
+    ap_cmd.add_argument("--prune-empty", action="store_true",
+                        help="顺手删掉被搬空的旧目录（人物/、其他/ 这类脚手架）")
     _add_transport(ap_cmd)
 
     verify = sub.add_parser("verify", help="核对内容守恒与结构合规")
@@ -141,11 +143,14 @@ def _cmd_apply(args, root: str, transport: bk.Transport) -> int:
         return 2
     rows = pl.read(plan_path)
     map_path = args.map or _default(root, MAP_NAME)
-    result = ap.apply(root, rows, dry_run=args.dry_run,
-                      batch=args.batch, log_path=map_path, transport=transport)
+    result = ap.apply(root, rows, dry_run=args.dry_run, batch=args.batch,
+                      log_path=map_path, transport=transport,
+                      prune_empty=args.prune_empty)
     prefix = "[试运行] " if args.dry_run else ""
     print(f"{prefix}搬迁 {result.moved} | 清理源副本 {result.cleaned} | "
           f"跳过 {result.skipped} | 冲突 {result.conflict} | 失败 {result.failed}")
+    if result.pruned:
+        print(f"删除被搬空的目录 {result.pruned} 个")
     for line in result.details[:20]:
         print("  " + line)
     if not args.dry_run:

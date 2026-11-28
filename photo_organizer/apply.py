@@ -27,6 +27,7 @@ import shutil
 from dataclasses import dataclass
 
 from . import backend as bk
+from .rules import ARCHIVE_DIR
 from .plan import PlanRow
 
 STAGE_SUFFIX = "stage"
@@ -40,6 +41,7 @@ class Result:
     skipped: int = 0
     conflict: int = 0
     failed: int = 0
+    pruned: int = 0
     details: list[str] = None
 
     def __post_init__(self) -> None:
@@ -48,7 +50,8 @@ class Result:
 
 def apply(root: str, rows: list[PlanRow], *, dry_run: bool = False,
           batch: int | None = None, log_path: str | None = None,
-          transport: bk.Transport | str | None = None) -> Result:
+          transport: bk.Transport | str | None = None,
+          prune_empty: bool = False) -> Result:
     bus = _transport(root, transport)
     result = Result()
     todo = [row for row in rows if row.action == "move"]
@@ -89,9 +92,36 @@ def apply(root: str, rows: list[PlanRow], *, dry_run: bool = False,
             result.moved += 1
             forward.append((row.source, os.path.relpath(target, root)))
 
+    if prune_empty and not dry_run:
+        result.pruned = _prune_empty_dirs(root)
+
     if log_path and not dry_run:
         _write_maps(log_path, forward)
     return result
+
+
+def _prune_empty_dirs(root: str) -> int:
+    """删掉被搬空的目录（不含 ``_`` 开头的产物目录与根目录本身）。
+
+    真实库里这一步能把「人物/」「其他/」「2019/2018-07(1)/」这些搬空的脚手架清掉，
+    否则整理完的库看起来还是一团旧目录。只在目录确实为空时删，删不掉就跳过。
+    """
+    expected = {os.path.abspath(root), os.path.abspath(os.path.join(root, ARCHIVE_DIR))}
+    removed = 0
+    for dirpath, _dirnames, _filenames in os.walk(root, topdown=False):
+        full = os.path.abspath(dirpath)
+        if full in expected:
+            continue
+        name = os.path.basename(full)
+        if name.startswith("_"):
+            continue
+        try:
+            if not os.listdir(full):
+                os.rmdir(full)
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def _transport(root: str, transport: bk.Transport | str | None) -> bk.Transport:

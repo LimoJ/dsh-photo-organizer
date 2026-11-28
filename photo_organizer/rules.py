@@ -57,6 +57,9 @@ CATEGORIES = [
 # ---------------------------------------------------------------- 日期
 
 _NAME_DATE = re.compile(r"(?<!\d)((?:19|20)\d{2})[-_]?(\d{2})[-_]?(\d{2})(?!\d)")
+# 微信导出常见形态：日期和时分秒连成一串（微信图片_20220305123456.jpg）。
+# 纯数字尾部让上面的 _NAME_DATE 的 (?!\d) 守卫挡住，这里单独认一次。
+_DATE_TIME = re.compile(r"(?<!\d)((?:19|20)\d{2})(\d{2})(\d{2})(\d{6})(?!\d)")
 _IMG_DATE = re.compile(r"IMG[_-]?(\d{4})(\d{2})(\d{2})[_-]")
 _MMEXPORT = re.compile(r"mmexport(\d{10,13})")
 _EPOCH_STEM = re.compile(r"^(\d{10})(?:[^0-9]|$)")
@@ -64,6 +67,11 @@ _EPOCH_STEM = re.compile(r"^(\d{10})(?:[^0-9]|$)")
 
 def _valid(y: int, m: int, d: int) -> bool:
     return 1990 <= y <= 2035 and 1 <= m <= 12 and 1 <= d <= 31
+
+
+def _valid_time(value: str) -> bool:
+    """``HHMMSS``：时分秒都得在范围内，否则这串数字不可能是拍摄时间。"""
+    return (int(value[0:2]) < 24 and int(value[2:4]) < 60 and int(value[4:6]) < 60)
 
 
 def date_from_name(filename: str) -> str | None:
@@ -75,6 +83,10 @@ def date_from_name(filename: str) -> str | None:
     m = _MMEXPORT.search(filename)
     if m:
         return _from_epoch(int(m[1]))
+
+    for m in _DATE_TIME.finditer(filename):
+        if _valid(int(m[1]), int(m[2]), int(m[3])) and _valid_time(m[4]):
+            return f"{m[1]}-{m[2]}-{m[3]}"
 
     for m in _NAME_DATE.finditer(filename):
         if _valid(int(m[1]), int(m[2]), int(m[3])):
@@ -200,8 +212,15 @@ def inspect_structure(root: str) -> list[StructureIssue]:
             issues.append(StructureIssue(entry.name, "散落文件",
                                          "文件直接位于照片库根目录"))
             continue
+        if _is_empty_dir(entry.path):
+            # 搬空的旧目录不承载任何内容，不算违规（要不要删是 --prune-empty 的事）
+            continue
         name = entry.name
         if name.startswith("_"):
+            continue
+        if name == DATING_DIR:
+            # target_path 对既无日期也无线索的文件就是落这里，必须认作合法出口，
+            # 否则工具刚整理完的库会被自己的 lint 判成违规。
             continue
         if DUP_DIR_RE.search(name):
             issues.append(StructureIssue(name, "重复批次目录",
@@ -215,6 +234,8 @@ def inspect_structure(root: str) -> list[StructureIssue]:
             if not sub.is_dir(follow_symlinks=False):
                 issues.append(StructureIssue(f"{name}/{sub.name}", "散落文件",
                                              "文件直接位于年份目录"))
+                continue
+            if _is_empty_dir(sub.path):
                 continue
             sname = sub.name
             if DUP_DIR_RE.search(sname):
@@ -251,6 +272,14 @@ def inspect_structure(root: str) -> list[StructureIssue]:
             issues.append(StructureIssue(f"{name}/{sname}", "非法二级目录",
                                          "既不是月份、事件，也不是待确认事件"))
     return issues
+
+
+def _is_empty_dir(path: str) -> bool:
+    try:
+        with os.scandir(path) as scan:
+            return next(scan, None) is None
+    except OSError:
+        return False
 
 
 def _span_days(start: str, end: str) -> int:

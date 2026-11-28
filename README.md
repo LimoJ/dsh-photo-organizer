@@ -107,8 +107,8 @@
 # 4. 小批量执行，先确认这批的行为（网盘上尤其要先试）
 ./bin/photo-organizer apply /path/to/photos -p plan.tsv --batch 10 --map batch10.map
 
-# 5. 全量
-./bin/photo-organizer apply /path/to/photos -p plan.tsv --map apply.map
+# 5. 全量（--prune-empty 顺手删掉被搬空的「人物/」「其他/」这类旧目录）
+./bin/photo-organizer apply /path/to/photos -p plan.tsv --map apply.map --prune-empty
 
 # 6. 核对：内容守恒 + 结构合规
 ./bin/photo-organizer verify /path/to/photos -m manifest.tsv
@@ -145,11 +145,28 @@ Plugins → Add plugin → 选择本目录
 
 ## 测试
 
+单元测试（不联网、不需要 EXIF、秒级）：
+
 ```bash
 python3 -m unittest discover -s tests
 ```
 
-29 个用例覆盖命名规则、事件优先级、计划生成、挂载类型判定、本地/网络两套搬运、回滚、结构检查、重复识别。全部不联网、不需要 EXIF。
+30 个用例覆盖命名规则、事件优先级、计划生成、挂载类型判定、本地/网络两套搬运、回滚、结构检查、重复识别。
+
+端到端压力测试（需要 `exiftool` 与 `ffmpeg`，造库约 2 分钟）：
+
+```bash
+python3 scripts/make_fake_library.py /tmp/fake-lib   # 625 个文件的人造脏库
+python3 scripts/stress_test.py /tmp/fake-lib         # 走完整流程并逐条断言
+```
+
+人造库里刻意塞了真实库的毛病：EXIF 与文件名打架、目录年份全错、`2018-07(1)` 重复批次、
+微信/相机文件名、既无 EXIF 也无日期、跨月事件（含拍在别月的照片）、零字节坏文件、
+CJK 与空格文件名、视频 creation_time、同名同大小不同内容、完全相同的重复文件。
+
+断言六件事：内容守恒（字节数+文件名多重集）、落点逐条正确、`verify`/`lint` 零问题、
+无 `stage_*` 中间文件与 `_dup2` 撞名、回滚后路径完全还原、去重只隔离不误删。
+期望落点由脚本按规则文档独立算出，不调用 `photo_organizer.rules`，避免自证。
 
 ## 已知限制
 
