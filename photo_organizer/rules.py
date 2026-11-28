@@ -34,6 +34,22 @@ ARCHIVE_DIR = "_归档清单"
 
 DEFAULT_CATEGORY = "10_其他待分类"
 
+# 系统/缓存目录：不参与整理，也不算结构问题。首项来自 fnOS 备份目录里的 cache/，
+# 其余是各家 NAS 与回收站的老面孔。
+JUNK_DIRS = frozenset({
+    "cache", ".thumbnails", "@eaDir", "#recycle", "@Recycle", "$RECYCLE.BIN",
+    "System Volume Information", "lost+found", "thumbnails",
+})
+
+
+def is_junk_dir(name: str) -> bool:
+    return name in JUNK_DIRS
+
+
+def is_junk_name(name: str) -> bool:
+    """点开头的隐藏文件（.hidden / .inside / .camera.jpg.bgm）不是照片。"""
+    return name.startswith(".")
+
 # 旧分类目录名 → 编号分类。用于把历史上的分类目录并入年份结构。
 LEGACY_CATEGORY = {
     "人物": "02_人物",
@@ -62,6 +78,9 @@ _NAME_DATE = re.compile(r"(?<!\d)((?:19|20)\d{2})[-_]?(\d{2})[-_]?(\d{2})(?!\d)"
 _DATE_TIME = re.compile(r"(?<!\d)((?:19|20)\d{2})(\d{2})(\d{2})(\d{6})(?!\d)")
 _IMG_DATE = re.compile(r"IMG[_-]?(\d{4})(\d{2})(\d{2})[_-]")
 _MMEXPORT = re.compile(r"mmexport(\d{10,13})")
+# 13 位毫秒时间戳嵌在名字里：wx_camera_1594468683225.jpg、microMsg.1620531954888.jpg、
+# mmexport<md5>_1620400426290.jpeg。这是国产 App 导出最常见的形态之一。
+_MS_EPOCH = re.compile(r"(?<!\d)(1\d{12})(?!\d)")
 _EPOCH_STEM = re.compile(r"^(\d{10})(?:[^0-9]|$)")
 
 
@@ -87,6 +106,11 @@ def date_from_name(filename: str) -> str | None:
     for m in _DATE_TIME.finditer(filename):
         if _valid(int(m[1]), int(m[2]), int(m[3])) and _valid_time(m[4]):
             return f"{m[1]}-{m[2]}-{m[3]}"
+
+    for m in _MS_EPOCH.finditer(filename):
+        day = _from_epoch(int(m[1]))
+        if day and _valid(int(day[:4]), int(day[5:7]), int(day[8:10])):
+            return day
 
     for m in _NAME_DATE.finditer(filename):
         if _valid(int(m[1]), int(m[2]), int(m[3])):
@@ -208,6 +232,8 @@ def inspect_structure(root: str) -> list[StructureIssue]:
     """只读扫描目录结构，报出违反约定的位置。"""
     issues: list[StructureIssue] = []
     for entry in sorted(os.scandir(root), key=lambda e: e.name):
+        if is_junk_name(entry.name):
+            continue                       # 隐藏文件不是照片，scan 也不收
         if not entry.is_dir(follow_symlinks=False):
             issues.append(StructureIssue(entry.name, "散落文件",
                                          "文件直接位于照片库根目录"))
@@ -217,6 +243,8 @@ def inspect_structure(root: str) -> list[StructureIssue]:
             continue
         name = entry.name
         if name.startswith("_"):
+            continue
+        if is_junk_dir(name):
             continue
         if name == DATING_DIR:
             # target_path 对既无日期也无线索的文件就是落这里，必须认作合法出口，

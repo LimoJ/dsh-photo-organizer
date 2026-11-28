@@ -210,6 +210,71 @@ class DedupeTest(unittest.TestCase):
 
 
 
+class MessyFilenameTest(unittest.TestCase):
+    """真实备份目录里出现过的形态——每一条都曾经让文件被判成"无日期"。"""
+
+    def test_millisecond_epoch_embedded(self):
+        for name, day in [
+            ("wx_camera_1594468683225.jpg", "2020-07-11"),
+            ("microMsg.1620531954888.jpg", "2021-05-09"),
+            ("image_editor_1669100424955.jpg", "2022-11-22"),
+            ("mmexport9ab9347afd5fef5fa54d13da9ed1e36d_1620400426290.jpeg", "2021-05-07"),
+        ]:
+            self.assertEqual(rules.date_from_name(name), day, name)
+
+    def test_wechat_date_with_clock(self):
+        self.assertEqual(rules.date_from_name("微信图片_20220305123456.jpg"), "2022-03-05")
+
+    def test_hash_is_not_a_date(self):
+        self.assertIsNone(rules.date_from_name("f15e348c13a34f3fa4ac34ad0f482ea6.jpg"))
+        self.assertIsNone(rules.date_from_name("qqshare_thm.jpg"))
+
+    def test_clock_out_of_range_is_rejected(self):
+        # 后面 6 位不是合法时分秒，就不能当日期
+        self.assertIsNone(rules.date_from_name("微信图片_20220305999999.jpg"))
+
+
+class JunkTest(unittest.TestCase):
+    """cache/ 与点开头的隐藏文件不参与整理，也不算结构问题。"""
+
+    def test_scan_skips_cache_and_hidden(self):
+        with tempfile.TemporaryDirectory() as root:
+            for rel in ("cache/latest/IMG_20220512_211710.thumbnail",
+                        ".hidden", ".inside", ".camera.jpg.bgm",
+                        "IMG_20220512_211710.jpg"):
+                full = os.path.join(root, rel)
+                os.makedirs(os.path.dirname(full) or root, exist_ok=True)
+                open(full, "wb").close()
+            paths = {entry.path for entry in mf.scan(root)}
+            self.assertEqual(paths, {"IMG_20220512_211710.jpg"})
+
+    def test_lint_ignores_hidden_and_junk_dirs(self):
+        with tempfile.TemporaryDirectory() as root:
+            open(os.path.join(root, ".hidden"), "wb").close()
+            os.makedirs(os.path.join(root, "cache"))
+            open(os.path.join(root, "cache", "x.thumbnail"), "wb").close()
+            self.assertEqual(rules.inspect_structure(root), [])
+
+
+class BackendProbeTest(unittest.TestCase):
+    def test_rename_probe_on_local_disk(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertIs(bk.rename_probe(root), True)
+            # 探测用的临时目录必须清理干净，不能污染照片库
+            self.assertFalse(os.path.exists(os.path.join(root, "_归档清单")))
+
+    def test_unknown_filesystem_uses_measured_behaviour(self):
+        with tempfile.TemporaryDirectory() as root:
+            bus = bk.detect(root, mounts=[(root, "trimafs", "/dev/x")])
+            self.assertEqual(bus.name, bk.LOCAL)
+            self.assertEqual(bus.reason, "改名探测")
+
+    def test_probe_disabled_falls_back_to_network(self):
+        with tempfile.TemporaryDirectory() as root:
+            bus = bk.detect(root, mounts=[(root, "trimafs", "/dev/x")], probe=False)
+            self.assertEqual(bus.name, bk.NETWORK)
+
+
 class BackendClassifyTest(unittest.TestCase):
     """挂载类型 → 搬运方式。判错的代价不对称：把网络盘当成原子的会留下重复文件。"""
 

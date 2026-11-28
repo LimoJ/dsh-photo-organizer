@@ -17,7 +17,11 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
+import tempfile
 from dataclasses import dataclass
+
+from .rules import ARCHIVE_DIR
 
 LOCAL = "local"
 NETWORK = "network"
@@ -120,8 +124,39 @@ def classify(fstype: str) -> str:
     return NETWORK
 
 
+def rename_probe(root: str) -> bool | None:
+    """在产物目录里做一次真实的跨目录改名，用行为判断而不是猜文件系统名。
+
+    网络挂载的失败形态很具体：要么直接 ``Input/output error``，要么「返回成功但源还在」。
+    两种都能被这一步抓住。写不进去（只读库）时返回 ``None``，调用方按网络处理。
+    """
+    base = os.path.join(root, ARCHIVE_DIR)
+    stage_a = os.path.join(base, "probe_a")
+    stage_b = os.path.join(base, "probe_b")
+    try:
+        os.makedirs(stage_a, exist_ok=True)
+        os.makedirs(stage_b, exist_ok=True)
+        source = os.path.join(stage_a, "probe.bin")
+        target = os.path.join(stage_b, "probe.bin")
+        with open(source, "wb") as handle:
+            handle.write(b"probe" * 1024)
+        os.replace(source, target)
+        moved = not os.path.exists(source) and os.path.exists(target)
+        return moved
+    except OSError:
+        return None
+    finally:
+        shutil.rmtree(stage_a, ignore_errors=True)
+        shutil.rmtree(stage_b, ignore_errors=True)
+        try:
+            os.rmdir(base)                 # 只删空目录，库里有东西就留着
+        except OSError:
+            pass
+
+
 def detect(root: str, override: str | None = None,
-           mounts: list[tuple[str, str, str]] | None = None) -> Transport:
+           mounts: list[tuple[str, str, str]] | None = None,
+           probe: bool = True) -> Transport:
     """判定 ``root`` 落在哪类文件系统上。
 
     ``mounts`` 只给测试用，正常调用留空即可。
@@ -148,7 +183,14 @@ def detect(root: str, override: str | None = None,
         return Transport(NETWORK, "unknown", real, reason="没有匹配的挂载点")
 
     mountpoint, fstype, _source = best
-    return Transport(classify(fstype), fstype, mountpoint, reason="mountinfo")
+    verdict = classify(fstype)
+    if verdict == NETWORK and fstype not in _NETWORK_FSTYPES and probe:
+        # 不认识的挂载类型（例如 fnOS 自己的 trimafs）：用一个真实的改名来定，
+        # 免得把本地共享当成网络盘、多走两步。
+        measured = rename_probe(root)
+        if measured is True:
+            return Transport(LOCAL, fstype, mountpoint, reason="改名探测")
+    return Transport(verdict, fstype, mountpoint, reason="mountinfo")
 
 
 def _unescape(value: str) -> str:

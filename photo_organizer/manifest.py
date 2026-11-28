@@ -9,6 +9,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from . import rules
+
 HEADER = "size\tmtime\tpath"
 
 
@@ -22,8 +24,13 @@ class Entry:
 def scan(root: str) -> list[Entry]:
     """遍历整个照片库，返回文件清单（按路径排序）。"""
     entries: list[Entry] = []
-    for dirpath, _dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root):
+        # 系统/缓存目录整枝跳过（cache/、@eaDir/、回收站…）
+        dirnames[:] = [d for d in dirnames
+                       if not rules.is_junk_dir(d) and not d.startswith(".")]
         for name in filenames:
+            if rules.is_junk_name(name):
+                continue
             full = os.path.join(dirpath, name)
             try:
                 stat = os.stat(full)
