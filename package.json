@@ -1,9 +1,10 @@
 {
   "name": "dsh-photo-organizer",
   "version": "0.1.0",
-  "private": true,
-  "type": "module",
   "description": "按年份/事件/月份/分类整理照片库，带计划、清单与回滚。",
+  "private": false,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",
@@ -14,17 +15,12 @@
       "patch": "./cordis.patch.yml"
     }
   },
-  "files": [
-    "index.js",
-    "cordis.patch.yml",
-    "photo_organizer",
-    "bin",
-    "docs",
-    "locale",
-    "icon.svg",
-    "README.md",
-    "LICENSE"
-  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.0 <0.3.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/LimoJ/dsh-photo-organizer.git"
@@ -42,5 +38,15 @@
     "rclone",
     "webdav"
   ],
-  "license": "GPL-3.0-or-later"
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "photo_organizer",
+    "bin",
+    "docs",
+    "locale",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ]
 }
