@@ -1,0 +1,28 @@
+{
+  "name": "@local/photo-organizer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "按年份/事件/月份/分类整理照片库，带计划、清单与回滚。",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "photo_organizer",
+    "bin",
+    "docs",
+    "locale",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ]
+}

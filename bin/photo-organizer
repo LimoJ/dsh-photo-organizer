@@ -1,0 +1,4 @@
+#!/bin/sh
+# 免安装启动器：定位仓库根目录，用其中的 Python 包运行。
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+exec env PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m photo_organizer "$@"

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Photo library organizer",
+    "description": "Organizes a photo library into year → event → month → category. Reads EXIF and filenames, never trusts folder names or file modification time, keeps event folders intact, and moves files only after a reviewed plan.",
+    "detail": "docs/DETAIL.md"
+  }
+}

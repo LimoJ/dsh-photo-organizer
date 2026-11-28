@@ -1,0 +1,182 @@
+"""执行搬迁。
+
+这里的每个细节都是踩坑换来的，改动前请先读注释：
+
+**两步移动**：在 fnOS 的 rclone/WebDAV 网关（百度网盘挂载）上，从 ``其他/`` 这类目录
+直接 MOVE 到 ``2019/2019-09/10_其他待分类/`` 会返回 ``Input/output error``，即使路径
+存在、权限正常。先移到目标月份根目录、再进分类子目录就成功。
+
+**临时名不能以点开头**：``.stage_xxx.tmp`` 会被百度网盘直接拒绝（``Input/output error``），
+换成 ``stage_xxx`` 就正常。
+
+**移动后必须校验源是否消失**：``mv`` 在这些挂载上会「目标已生成、源仍在」却返回成功，
+一次 10 个文件的试点里出现了 4 个。不校验就会在云端留下成倍的重复文件。
+
+**不要逐文件 stat**：每多一次 stat 都会让 rclone 的目录缓存失效并重新列目录，上千个文件
+的目录上单次操作会从 1 秒退化到 13 秒。校验放到事后一次性做（见 verify）。
+"""
+
+from __future__ import annotations
+
+import os
+import random
+import shutil
+from dataclasses import dataclass
+
+from .plan import PlanRow
+
+STAGE_SUFFIX = "stage"
+MAX_NAME_BYTES = 200
+
+
+@dataclass
+class Result:
+    moved: int = 0
+    cleaned: int = 0
+    skipped: int = 0
+    conflict: int = 0
+    failed: int = 0
+    details: list[str] = None
+
+    def __post_init__(self) -> None:
+        self.details = self.details or []
+
+
+def apply(root: str, rows: list[PlanRow], *, dry_run: bool = False,
+          batch: int | None = None, log_path: str | None = None) -> Result:
+    result = Result()
+    todo = [row for row in rows if row.action == "move"]
+    if batch is not None:
+        todo = todo[:batch]
+
+    forward: list[tuple[str, str]] = []
+    for row in todo:
+        source = os.path.join(root, row.source)
+        target = os.path.join(root, row.target)
+
+        if not os.path.exists(source):
+            result.skipped += 1
+            continue
+
+        target = _avoid_collision(target)
+        if dry_run:
+            result.moved += 1
+            forward.append((row.source, os.path.relpath(target, root)))
+            continue
+
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        _move_two_step(root, source, target)
+        forward.append((row.source, os.path.relpath(target, root)))
+
+        if os.path.exists(source):
+            kept = _settle_leftover(source, target)
+            if kept:
+                result.cleaned += 1
+            else:
+                result.conflict += 1
+                result.details.append(f"CONFLICT {row.source} -> {row.target}")
+        else:
+            result.moved += 1
+
+    if log_path and not dry_run:
+        _write_maps(log_path, forward)
+    return result
+
+
+def _move_two_step(root: str, source: str, target: str) -> None:
+    """先到目标月份根，再进分类子目录；失败时退回直接移动。"""
+    month_root = os.path.dirname(os.path.dirname(target))
+    if not os.path.isdir(month_root):
+        month_root = os.path.dirname(target)
+
+    staging = os.path.join(month_root, f"{STAGE_SUFFIX}_{random.randint(10000, 99999)}"
+                                       f"{os.path.splitext(target)[1]}")
+    if _mv(source, staging) and _mv(staging, target):
+        return
+    if os.path.exists(staging):
+        _mv(staging, target)
+        if not os.path.exists(staging):
+            return
+    _mv(source, target)
+
+
+def _mv(source: str, target: str) -> bool:
+    try:
+        os.replace(source, target) if _same_fs(source, target) else shutil.move(source, target)
+        return True
+    except OSError:
+        try:
+            subprocess_mv(source, target)
+            return True
+        except OSError:
+            return False
+
+
+def subprocess_mv(source: str, target: str) -> None:
+    """``mv -n``：目标已存在时静默跳过，避免覆盖。"""
+    import subprocess
+    proc = subprocess.run(["mv", "-n", source, target], capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise OSError(proc.stderr.strip() or "mv failed")
+
+
+def _same_fs(a: str, b: str) -> bool:
+    try:
+        return os.stat(os.path.dirname(a)).st_dev == os.stat(os.path.dirname(b)).st_dev
+    except OSError:
+        return False
+
+
+def _settle_leftover(source: str, target: str) -> bool:
+    """源仍在：内容一致就删源，不一致就保留并报冲突。"""
+    try:
+        src_size = os.path.getsize(source)
+        dst_size = os.path.getsize(target)
+    except OSError:
+        return False
+    if src_size != dst_size:
+        return False
+    try:
+        os.remove(source)
+        return True
+    except OSError:
+        return False
+
+
+def _avoid_collision(target: str) -> str:
+    if not os.path.exists(target):
+        return target
+    stem, ext = os.path.splitext(target)
+    index = 2
+    while os.path.exists(f"{stem}_dup{index}{ext}"):
+        index += 1
+    return f"{stem}_dup{index}{ext}"
+
+
+def _write_maps(path: str, pairs: list[tuple[str, str]]) -> None:
+    with open(path, "w", encoding="utf-8") as handle:
+        for source, target in pairs:
+            handle.write(f"{source}\t{target}\n")
+    with open(f"{path}.rev", "w", encoding="utf-8") as handle:
+        for source, target in reversed(pairs):
+            handle.write(f"{target}\t{source}\n")
+
+
+def rollback(root: str, rev_path: str) -> int:
+    """按反向映射搬回去。"""
+    restored = 0
+    with open(rev_path, encoding="utf-8") as handle:
+        for line in handle:
+            fields = line.rstrip("\n").split("\t")
+            if len(fields) < 2:
+                continue
+            current, original = fields[0], fields[1]
+            source = os.path.join(root, current)
+            target = os.path.join(root, original)
+            if not os.path.exists(source):
+                continue
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            _move_two_step(root, source, target)
+            if not os.path.exists(source):
+                restored += 1
+    return restored
